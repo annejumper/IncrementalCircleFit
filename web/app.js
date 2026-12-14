@@ -2,7 +2,7 @@
  * All maths runs in Python (modal_core.py via web/api.py) in web/worker.js. */
 'use strict';
 
-const VERSION = '1';
+const VERSION = '2';   // bump on every release so browsers fetch the new files
 const COL = {
   measured: '#9aa0aa', residual: '#7c4dbe', sum: '#e65100', smooth: '#b35c00',
   after: '#2e7d32', theory: '#1565c0', fr: '#c62828', mode: '#e65100',
