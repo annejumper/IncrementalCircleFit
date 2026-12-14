@@ -164,6 +164,15 @@ def plot_theory(ax, ds, f_lo, f_hi, numbers=True, legend=True):
             last_num = ft      # skip numbers that would overlap the previous one
             texts.append(ax.text(ft, 1.003, str(i + 1), transform=tr, fontsize=6,
                                  color=THEORY_COLOR, ha="center", va="bottom"))
+    sup = ds.get("support")
+    for i, ft in enumerate(sup if sup is not None else []):   # free plate on springs
+        if not f_lo <= ft <= f_hi:
+            continue
+        ax.axvline(ft, color=THEORY_COLOR, ls=":", lw=1.1, alpha=0.75,
+                   label=("support modes (on the springs)" if i == 0 and legend else None))
+        if numbers:
+            texts.append(ax.text(ft, 1.003, f"S{i + 1}", transform=tr, fontsize=6,
+                                 color=THEORY_COLOR, ha="center", va="bottom"))
     # numbers sit above the plot, so clipping can't hide them: hide the ones
     # outside the current x range whenever the view changes
     ax._theory_texts = texts
@@ -412,7 +421,8 @@ class FitGUI:
             self.tune_sliders[key] = sl
         from matplotlib.widgets import CheckButtons
         names = {"t": "thickness", "L": "length", "W": "width", "c": "clamp depth",
-                 "E": "E", "rho": "density", "nu": "Poisson's ratio", "k": "clamp stiffness"}
+                 "E": "E", "rho": "density", "nu": "Poisson's ratio", "k": "clamp stiffness",
+                 "ks": "edge support"}
         self.tune_keys = [sp[0] for sp in self.TUNE_SPECS]
         cax = self.fig3.add_axes([0.70, 0.11, 0.13, 0.27])
         cax.set_title("vary when optimizing", fontsize=8, loc="left")
@@ -454,7 +464,8 @@ class FitGUI:
         self.draw_tune(keep_limits=False)
 
     def optimize_tune(self):
-        free = [k for k, on in zip(self.tune_keys, self.tune_checks.get_status()) if on]
+        free = [k for k, on in zip(self.tune_keys, self.tune_checks.get_status()) if on
+                and k not in IGNORED_KEYS[self.tune.get("bc", "cantilever")]]
         meas = self.band_peaks()
         if not free or len(meas) < 2:
             self.tune_status.set_text("Tick at least one parameter, and have at\n"
@@ -625,7 +636,7 @@ class FitGUI:
         self.tune_pushed = dict(self.tune)
         ds = self.s.ds
         ds["plate"] = dict(self.tune)
-        ds["theory"] = plate_theory(self.tune, self.s.fmax)
+        ds["theory"], ds["support"] = plate_theory(self.tune, self.s.fmax, support_modes=True)
         ds["theory_label"] = plate_label(self.tune)
         self.draw_top()
         if self.cur is not None:
@@ -1083,11 +1094,11 @@ def main():
                     help="classical per-point circle estimates only (no global refinement)")
     ap.add_argument("--out", default=None,
                     help="output folder (default: CircleFit/<test name> next to this script)")
-    ap.add_argument("--plate", default="150,150,0.86,15",
+    ap.add_argument("--plate", default="150,150,0.77,15",
                     help="analytical cantilever plate for comparison: length,width,thickness,"
                          "clamp depth in mm (length is perpendicular to the clamped edge; "
                          "the free span is length - clamp). 'none' turns it off. "
-                         "Default 150,150,0.86,15 (measured plate thickness 0.86 mm)")
+                         "Default 150,150,0.77,15 (measured plate thickness 0.77 mm)")
     ap.add_argument("--pad-seconds", type=float, default=0.0,
                     help="add this many seconds of zeros after each raw hit recording "
                          "(raw/*.wav) and rebuild the FRFs, for finer frequency bins "
@@ -1096,6 +1107,14 @@ def main():
                     help="multiply all FRFs by -1, e.g. when the accelerometer is mounted upside "
                          "down relative to the hammer direction, so circles at points moving in "
                          "phase with the accelerometer hang down")
+    ap.add_argument("--plate-bc", choices=["cantilever", "free"], default="cantilever",
+                    help="analytical plate boundary: 'cantilever' (one edge clamped, default) or "
+                         "'free' (all edges free; the clamp settings are then ignored)")
+    ap.add_argument("--support-k", default="none",
+                    help="free plate only: springs along two edges (rubber bands), N/m per metre "
+                         "of edge, or 'none' (default, perfectly free)")
+    ap.add_argument("--support-edges", choices=["opposite", "adjacent"], default="opposite",
+                    help="free plate only: which two edges the springs are on (default opposite)")
     ap.add_argument("--clamp-k", default="rigid",
                     help="clamp rotational stiffness for the analytical plate, N*m/rad per metre "
                          "of clamped edge, or 'rigid' (default)")
@@ -1134,13 +1153,18 @@ def main():
     if args.plate.lower() != "none":
         pl["L"], pl["W"], pl["t"], pl["c"] = (float(v) for v in args.plate.split(","))
     pl.update(E=args.E, nu=args.nu, rho=args.rho,
-              k=None if args.clamp_k.lower() == "rigid" else float(args.clamp_k))
+              k=None if args.clamp_k.lower() == "rigid" else float(args.clamp_k),
+              bc=args.plate_bc, se=args.support_edges,
+              ks=None if args.support_k.lower() in ("none", "0") else float(args.support_k))
     ds["plate"] = pl
     if args.plate.lower() != "none":
-        ds["theory"] = plate_theory(pl, args.fmax)
+        ds["theory"], ds["support"] = plate_theory(pl, args.fmax, support_modes=True)
         ds["theory_label"] = plate_label(pl)
         print(f"  {ds['theory_label']}: {len(ds['theory'])} modes up to {args.fmax:g} Hz")
         print("  " + ", ".join(f"{i + 1}: {v:.1f}" for i, v in enumerate(ds["theory"])))
+        if len(ds["support"]):
+            print("  support modes (bouncing / rocking on the springs): "
+                  + ", ".join(f"S{i + 1}: {v:.1f}" for i, v in enumerate(ds["support"])))
     sess = Session(ds, args.fmin, args.fmax, not args.no_refine)
 
     for fhz, side in parse_modes(args.modes):

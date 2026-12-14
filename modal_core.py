@@ -449,11 +449,27 @@ def _ritz_1d(n_terms, kind):
 
 
 def plate_frequencies(length_mm, width_mm, thick_mm, clamp_mm, E, nu, rho, fmax,
-                      n_terms=24, k_rot=None, n_max=None):
-    """Natural frequencies (Hz) of a thin rectangular cantilever plate (Kirchhoff
-    theory), clamped along one full edge over a strip clamp_mm deep and free on
-    the other three edges. The free span is length_mm - clamp_mm, perpendicular
-    to the clamped edge; width_mm runs along it.
+                      n_terms=24, k_rot=None, n_max=None, boundary="cantilever",
+                      k_sup=None, sup_edges="opposite", support_modes=False):
+    """Natural frequencies (Hz) of a thin rectangular plate (Kirchhoff theory).
+
+    boundary "cantilever": clamped along one full edge over a strip clamp_mm
+    deep and free on the other three edges. The free span is length_mm -
+    clamp_mm, perpendicular to the clamped edge; width_mm runs along it.
+    boundary "free": all four edges free (a suspended plate), length_mm x
+    width_mm; clamp_mm and k_rot are ignored, and the three zero-frequency
+    rigid-body motions are left out, so the list starts at the first bending
+    mode.
+
+    k_sup (free plate only): translational springs along two edges, in N/m per
+    metre of edge, for a plate hung on rubber bands or resting on soft supports.
+    sup_edges "opposite": the two edges of width W (x = 0 and x = L);
+    "adjacent": the edge x = 0 and the edge y = 0. The springs resist the edge
+    moving but not rotating, so very stiff springs approach simple supports.
+    With springs the bounce and rocking motions get a (low) frequency: these
+    support modes are recognised by their shape (mostly rigid-body motion) and
+    left out of the list; support_modes=True returns them as well, as
+    (bending modes, support modes).
 
     k_rot: None for a rigid clamp. Otherwise the clamp holds the edge in place
     but lets it rotate against a rotational spring of k_rot N*m/rad per metre
@@ -464,11 +480,17 @@ def plate_frequencies(length_mm, width_mm, thick_mm, clamp_mm, E, nu, rho, fmax,
     the first ~50 modes are well converged.
     """
     from scipy.linalg import eigh
-    a = (length_mm - clamp_mm) / 1000.0
+    free = boundary == "free"
+    if free:
+        k_rot = None
+    else:
+        k_sup = None
+    a = (length_mm - (0 if free else clamp_mm)) / 1000.0
     b = width_mm / 1000.0
     h = thick_mm / 1000.0
     D = E * h**3 / (12 * (1 - nu**2))
-    X0, X1, X2, X20, g = _ritz_1d(n_terms, "clamped" if k_rot is None else "pinned")
+    kind = "free" if free else ("clamped" if k_rot is None else "pinned")
+    X0, X1, X2, X20, g = _ritz_1d(n_terms, kind)
     Y0, Y1, Y2, Y20, _ = _ritz_1d(n_terms, "free")
     K = (np.kron(X2, Y0) / a**4 + np.kron(X0, Y2) / b**4
          + nu * (np.kron(X20, Y20.T) + np.kron(X20.T, Y20)) / (a * b) ** 2
@@ -476,22 +498,57 @@ def plate_frequencies(length_mm, width_mm, thick_mm, clamp_mm, E, nu, rho, fmax,
     if k_rot is not None:
         # spring energy 1/2 int k_rot (dw/dx at the clamp)^2 dy
         K = K + k_rot * b / a**2 * np.kron(np.outer(g, g), Y0)
+    if k_sup:
+        # spring energy 1/2 int k_sup w^2 along each supported edge
+        e0 = np.array([(-1.0) ** i for i in range(n_terms)])     # P_i at the edge 0
+        e1 = np.ones(n_terms)                                    # P_i at the edge 1
+        K = K + k_sup * b * np.kron(np.outer(e0, e0), Y0)        # edge x = 0
+        if sup_edges == "adjacent":
+            K = K + k_sup * a * np.kron(X0, np.outer(e0, e0))    # edge y = 0
+        else:
+            K = K + k_sup * b * np.kron(np.outer(e1, e1), Y0)    # edge x = L
     M = np.kron(X0, Y0) * rho * h * a * b
-    sub = None if n_max is None else [0, min(n_max, M.shape[0]) - 1]
-    ev = eigh(K, M, eigvals_only=True, subset_by_index=sub)
+    if not free:
+        sub = None if n_max is None else [0, min(n_max, M.shape[0]) - 1]
+        ev = eigh(K, M, eigvals_only=True, subset_by_index=sub)
+        f = np.sqrt(np.maximum(ev, 0)) / (2 * np.pi)
+        return (f[f <= fmax], np.array([])) if support_modes else f[f <= fmax]
+    # free plate: separate the bounce / rocking motions (on their supports, if
+    # any) from the bending modes by how much of each mode is rigid-body motion
+    # (the trial functions 1, x and y)
+    sub = None if n_max is None else [0, min(n_max + 3, M.shape[0]) - 1]
+    ev, V = eigh(K, M, subset_by_index=sub)
+    rigid = [0, 1, n_terms]
+    Mr = M[np.ix_(rigid, rigid)]
+    frac = np.einsum("ik,ij,jk->k", V[rigid], Mr, V[rigid]) / np.einsum("ik,ij,jk->k", V, M, V)
     f = np.sqrt(np.maximum(ev, 0)) / (2 * np.pi)
-    return f[f <= fmax]
+    is_sup = frac > 0.5
+    bend, sup = f[~is_sup], f[is_sup]
+    if not k_sup:                      # no springs: the rigid-body motions are at 0 Hz
+        sup = np.array([])
+    return (bend[bend <= fmax], sup) if support_modes else bend[bend <= fmax]
 
 
-DEFAULT_PLATE = dict(L=150.0, W=150.0, t=0.86, c=15.0, E=69e9, nu=0.33, rho=2700.0, k=None)
+DEFAULT_PLATE = dict(L=150.0, W=150.0, t=0.77, c=15.0, E=69e9, nu=0.33, rho=2700.0, k=None,
+                     bc="cantilever", ks=None, se="opposite")
+BOUNDARIES = {"cantilever": "cantilever (one edge clamped)", "free": "free (all edges free)"}
+SUPPORT_EDGES = {"opposite": "two opposite edges", "adjacent": "two adjacent edges"}
+IGNORED_KEYS = {"cantilever": ("ks",), "free": ("c", "k")}   # sliders each case does not use
 
 
-def plate_theory(pl, fmax, n_terms=24, n_max=None):
+def plate_theory(pl, fmax, n_terms=24, n_max=None, support_modes=False):
     return plate_frequencies(pl["L"], pl["W"], pl["t"], pl["c"], pl["E"], pl["nu"], pl["rho"],
-                             fmax, n_terms=n_terms, k_rot=pl["k"], n_max=n_max)
+                             fmax, n_terms=n_terms, k_rot=pl["k"], n_max=n_max,
+                             boundary=pl.get("bc", "cantilever"), k_sup=pl.get("ks"),
+                             sup_edges=pl.get("se", "opposite"), support_modes=support_modes)
 
 
 def plate_label(pl):
+    if pl.get("bc") == "free":
+        sup = ("all edges free" if not pl.get("ks") else
+               f"springs {pl['ks']:.3g} N/m per m on {SUPPORT_EDGES[pl.get('se', 'opposite')]}")
+        return (f"analytical: {pl['L']:g}x{pl['W']:g}x{pl['t']:g} mm free plate ({sup}), "
+                f"E {pl['E'] / 1e9:g} GPa, \u03bd {pl['nu']:g}, \u03c1 {pl['rho']:g}")
     k = "rigid clamp" if pl["k"] is None else f"clamp k {pl['k']:.3g} N\u00b7m/rad/m"
     return (f"analytical: {pl['L']:g}x{pl['W']:g}x{pl['t']:g} mm, {pl['c']:g} mm clamped "
             f"(span {pl['L'] - pl['c']:g}), E {pl['E'] / 1e9:g} GPa, \u03bd {pl['nu']:g}, "
@@ -501,7 +558,10 @@ def plate_label(pl):
 def plate_cli(pl):
     return (f"--plate {pl['L']:g},{pl['W']:g},{pl['t']:g},{pl['c']:g} --E {pl['E']:.4g} "
             f"--nu {pl['nu']:g} --rho {pl['rho']:g} --clamp-k "
-            + ("rigid" if pl["k"] is None else f"{pl['k']:.3g}"))
+            + ("rigid" if pl["k"] is None else f"{pl['k']:.3g}")
+            + (" --plate-bc free" if pl.get("bc") == "free" else "")
+            + (f" --support-k {pl['ks']:.3g} --support-edges {pl.get('se', 'opposite')}"
+               if pl.get("bc") == "free" and pl.get("ks") else ""))
 
 
 def match_modes(measured, theory):
@@ -525,6 +585,10 @@ def optimize_plate(pl, measured, specs, free, fmax, n_terms=14):
     `measured` (one-to-one pairing, rms of log differences). Returns the new
     parameter dict and the rms % difference before and after."""
     from scipy.optimize import minimize
+    ignored = IGNORED_KEYS[pl.get("bc", "cantilever")]   # e.g. clamp settings on a free plate
+    free = [k for k in free if k not in ignored]
+    if not free:
+        raise ValueError("Nothing left to vary: the ticked settings do not affect this boundary")
     spec = {sp[0]: sp for sp in specs}
     fm = np.asarray(sorted(measured), float)
     n_max = len(fm) + 20
@@ -537,7 +601,8 @@ def optimize_plate(pl, measured, specs, free, fmax, n_terms=14):
         return q
 
     def cost(q):
-        th = plate_theory(q, fmax * 1.5, n_terms=n_terms, n_max=n_max)
+        bend, sup = plate_theory(q, fmax * 1.5, n_terms=n_terms, n_max=n_max, support_modes=True)
+        th = np.sort(np.concatenate([bend, sup]))    # support modes can pair with peaks too
         pairs = match_modes(fm, th)
         miss = len(fm) - len(pairs)                  # peaks with no mode to pair with
         d = [np.log(p[2] / p[0]) for p in pairs] + [0.5] * miss
@@ -674,6 +739,9 @@ PLATE_SPECS = [  # key, label, min, max, to slider units, from slider units
     ("k", "clamp stiffness log10 k (N\u00b7m/rad/m); right end = rigid", 0.0, 6.0,
      lambda v: 6.0 if v is None else float(np.clip(np.log10(v), 0, 6)),
      lambda v: None if v >= 5.99 else 10.0**v),
+    ("ks", "edge support stiffness log10 (N/m per m); left end = none", 0.0, 7.0,
+     lambda v: 0.0 if not v else float(np.clip(np.log10(v), 0, 7)),
+     lambda v: None if v <= 0.01 else 10.0**v),
 ]
 
 

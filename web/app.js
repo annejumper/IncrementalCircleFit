@@ -78,6 +78,7 @@ const st = {
   fit: null,             // last fit_view result
   specs: null, sliders: {}, free: new Set(['E', 'k']), plate: null,
   theory: null, theoryPreview: null, theoryOn: true, band: null,
+  support: [], supportPreview: [],   // free plate on springs: bounce / rocking modes
   opts: { fmin: 20, fmax: 7000, flip: false, refine: true, pad: 0 },
   showMeasured: true,
   topMode: 'all',        // top plot: 'all' (rms over points) or 'point' (the selected point)
@@ -104,7 +105,9 @@ function updateStatusRight() {
 async function onReady() {
   st.ready = true;
   $('loading').classList.add('gone');
-  st.specs = await call('specs');
+  const sp = await call('specs');
+  st.specs = sp.sliders; st.boundaries = sp.boundaries; st.ignored = sp.ignored;
+  st.supportEdges = sp.support_edges; st.defaultBc = sp.default_bc; st.defaultSe = sp.default_se;
   loadPrefs();
   buildSliders();
   await previewTheory();
@@ -120,6 +123,8 @@ function loadPrefs() {
     if (p.tuneOpen) $('tune').classList.remove('hidden');
   } catch (e) { /* storage unavailable: defaults */ }
   for (const s of st.specs) if (!(s.key in st.sliders)) st.sliders[s.key] = s.value;
+  if (!(st.sliders.bc in st.boundaries)) st.sliders.bc = st.defaultBc;
+  if (!(st.sliders.se in st.supportEdges)) st.sliders.se = st.defaultSe;
   $('theory-on').checked = st.theoryOn;
   $('opt-fmin').value = st.opts.fmin; $('opt-fmax').value = st.opts.fmax;
   $('opt-flip').checked = st.opts.flip; $('opt-refine').checked = st.opts.refine;
@@ -189,6 +194,7 @@ async function loadSession(replay) {
   st.info = info;
   st.step = null; st.view = null; st.point = null; st.fit = null;
   st.theory = info.theory; st.theoryPreview = null;
+  st.support = info.support || []; st.supportPreview = [];
   $('dataset-name').textContent = info.name;
   $('welcome').classList.add('hidden');
   $('workspace').classList.remove('hidden');
@@ -272,9 +278,15 @@ const vline = (x, color, dash = 'solid', width = 1, opacity = 1) => ({
 });
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-function theoryShapes(th, numbers) {
+function theoryShapes(th, numbers, sup) {
   const shapes = [], ann = [];
   if (!th) return { shapes, ann };
+  (sup || []).forEach((f, i) => {          // support modes: dotted, labelled S1, S2, ...
+    if (f == null || f <= 0) return;
+    shapes.push(vline(f, COL.theory, 'dot', 1.2, 0.6));
+    if (numbers) ann.push({ x: Math.log10(f), xref: 'x', y: 1, yref: 'paper', yanchor: 'bottom', text: 'S' + (i + 1),
+                            showarrow: false, font: { size: 8, color: COL.theory } });
+  });
   let last = null;
   th.forEach((f, i) => {
     if (f == null) return;
@@ -313,6 +325,10 @@ function setTopButton() {
   b.classList.toggle('active', st.topMode === 'point');
 }
 
+function shownSupport() {
+  if (!st.theoryOn) return [];
+  return st.theoryPreview ? st.supportPreview : st.support;
+}
 function shownTheory() {
   if (!st.theoryOn) return null;
   return st.theoryPreview || st.theory;
@@ -331,7 +347,7 @@ function topShapes() {
   }
   if (st.band) shapes.push({ type: 'rect', xref: 'x', yref: 'paper', x0: st.band[0], x1: st.band[1], y0: 0, y1: 1,
                              fillcolor: COL.after, opacity: 0.07, line: { width: 0 }, layer: 'below' });
-  const th = theoryShapes(shownTheory(), true);
+  const th = theoryShapes(shownTheory(), true, shownSupport());
   return { shapes: shapes.concat(th.shapes), annotations: ann.concat(th.ann) };
 }
 
@@ -363,6 +379,8 @@ function renderTop() {
                             hovertemplate: '%{y:.1f} dB' });
   if (shownTheory()) tr.push({ x: [null], y: [null], type: 'scatter', mode: 'lines', name: 'analytical plate',
                                line: { color: COL.theory, dash: 'dash', width: 1 }, hoverinfo: 'skip' });
+  if (shownTheory() && shownSupport().length) tr.push({ x: [null], y: [null], type: 'scatter', mode: 'lines',
+      name: 'support modes (on the springs)', line: { color: COL.theory, dash: 'dot', width: 1.2 }, hoverinfo: 'skip' });
   const { shapes, annotations } = topShapes();
   const lay = layout(topTitle(), 'Frequency (Hz)', one ? `|H| at point ${t.label} (dB)` : 'rms |H| over points (dB)', {
     xaxis: { type: 'log', hoverformat: '.2f' }, hovermode: 'x unified', dragmode: 'zoom',
@@ -542,7 +560,7 @@ function renderZoom(r) {
   const ann = [];
   if (st.theoryOn) for (const [i, f] of z.theory) {
     shapes.push(vline(f, COL.theory, 'dash', 1, 0.7));
-    ann.push({ x: f, y: 0.02, xref: 'x', yref: 'paper', text: `analytical #${i}: ${f.toFixed(1)} Hz`, textangle: -90,
+    ann.push({ x: f, y: 0.02, xref: 'x', yref: 'paper', text: `analytical ${i}: ${f.toFixed(1)} Hz`, textangle: -90,
                showarrow: false, xanchor: 'right', yanchor: 'bottom', font: { size: 8, color: COL.theory } });
   }
   const col = isProp ? COL.fr : COL.data;
@@ -805,6 +823,7 @@ function syncTuneButton() {
 
 function fmtSlider(key, v) {
   if (key === 'k') return v >= 5.99 ? 'rigid' : (10 ** v).toPrecision(3).replace(/\.?0+e/, 'e').replace(/\.0+$/, '');
+  if (key === 'ks') return v <= 0.01 ? 'none' : (10 ** v).toPrecision(3).replace(/\.?0+e/, 'e').replace(/\.0+$/, '');
   if (key === 'nu') return v.toFixed(3);
   if (key === 't') return v.toFixed(3);
   return (Math.round(v * 100) / 100).toString();
@@ -816,6 +835,11 @@ function parseSlider(key, text) {
     const k = parseFloat(t);
     return k > 0 ? Math.min(6, Math.max(0, Math.log10(k))) : null;
   }
+  if (key === 'ks') {
+    if (t === 'none' || t === '' || t === '0') return 0;
+    const k = parseFloat(t);
+    return k > 0 ? Math.min(7, Math.max(0, Math.log10(k))) : null;
+  }
   const v = parseFloat(t);
   return isFinite(v) ? v : null;
 }
@@ -823,6 +847,14 @@ function parseSlider(key, text) {
 function buildSliders() {
   const box = $('sliders');
   box.innerHTML = '';
+  const sel = $('bc-select');
+  sel.innerHTML = Object.entries(st.boundaries).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+  sel.value = st.sliders.bc;
+  sel.onchange = () => { st.sliders.bc = sel.value; syncBoundary(); tuneMsg(''); applyTheory(); };
+  const se = $('se-select');
+  se.innerHTML = Object.entries(st.supportEdges).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+  se.value = st.sliders.se;
+  se.onchange = () => { st.sliders.se = se.value; tuneMsg(''); applyTheory(); };
   for (const sp of st.specs) {
     const row = document.createElement('div');
     row.className = 'slider';
@@ -847,10 +879,27 @@ function buildSliders() {
     row.dataset.key = sp.key;
     box.appendChild(row);
   }
+  syncBoundary();
+}
+/* Clamp settings only exist for the cantilever, edge supports only for the free plate. */
+function syncBoundary() {
+  const free = st.sliders.bc === 'free';
+  const ignored = st.ignored[st.sliders.bc] || [];
+  $('sliders').querySelectorAll('.slider').forEach(r => {
+    const off = ignored.includes(r.dataset.key);
+    r.classList.toggle('off', off);
+    r.querySelectorAll('input').forEach(i => { i.disabled = off; });
+    r.title = off ? (free ? 'Not used for a free plate' : 'Only used for a free plate') : '';
+  });
+  $('se-row').classList.toggle('hidden', !free);
+  const len = $('sliders').querySelector('.slider[data-key="L"] .lab');
+  if (len) len.textContent = free ? 'Length L (mm)' : 'Length L, perpendicular to the clamp (mm)';
 }
 function setSliderValues(vals) {
   Object.assign(st.sliders, vals);
   $('sliders').querySelectorAll('.slider').forEach(r => r._set(st.sliders[r.dataset.key]));
+  if (vals.se) $('se-select').value = vals.se;
+  if (vals.bc) { $('bc-select').value = vals.bc; syncBoundary(); }
 }
 
 async function plateFromSliders() {
@@ -865,6 +914,8 @@ const previewTheory = coalesce(async () => {
   const r = await call('theory_from_sliders', JSON.stringify(st.sliders), true);
   st.plate = r.plate; st.plateCli = r.cli;
   st.theoryPreview = st.theoryOn ? r.theory : null;
+  st.supportPreview = r.support || [];
+  showSupportInfo(r.support);
   topRelayoutTheory();
   await refreshPairs();
 });
@@ -876,12 +927,19 @@ const applyTheory = coalesce(async () => {
   const plate = await plateFromSliders();
   const r = await call('set_theory', st.theoryOn ? JSON.stringify(plate) : null);
   st.theory = r.theory; st.theoryPreview = null;
+  st.support = r.support || []; st.supportPreview = [];
+  showSupportInfo(st.theoryOn ? st.support : []);
   topRelayoutTheory();
   if (st.top) renderTop();
   if (st.view) await refreshFit();
   await refreshPairs();
 });
 
+function showSupportInfo(sup) {
+  $('support-info').textContent = sup && sup.length && st.sliders.bc === 'free'
+    ? 'Support modes (the plate bouncing and rocking on the springs): '
+      + sup.map((f, i) => `S${i + 1} ${f.toFixed(1)}`).join(', ') + ' Hz.' : '';
+}
 $('theory-on').addEventListener('change', (e) => { st.theoryOn = e.target.checked; applyTheory(); });
 
 const refreshPairs = coalesce(async () => {
@@ -889,7 +947,7 @@ const refreshPairs = coalesce(async () => {
   const th = shownTheory();
   if (!st.info || !th) { body.innerHTML = ''; score.textContent = st.info ? 'Analytical lines are off.' : ''; return; }
   const [lo, hi] = st.band || [null, null];
-  const r = await call('match', JSON.stringify(th), lo, hi);
+  const r = await call('match', JSON.stringify(th), lo, hi, JSON.stringify(shownSupport()));
   if (!r.pairs.length) {
     body.innerHTML = '';
     score.textContent = r.n_all ? 'No accepted modes in the band.' : 'Accept some modes to compare with the analytical plate.';
@@ -925,7 +983,8 @@ $('band-view').addEventListener('click', () => {
 
 $('tune-opt').addEventListener('click', async () => {
   if (!st.info) { tuneMsg('Open a test and accept some modes first.', true); return; }
-  if (!st.free.size) { tuneMsg('Tick at least one parameter to vary.', true); return; }
+  const usable = [...st.free].filter(k => !(st.ignored[st.sliders.bc] || []).includes(k));
+  if (!usable.length) { tuneMsg('Tick at least one parameter to vary' + (st.free.size ? ' (the ticked ones do not apply to this boundary).' : '.'), true); return; }
   tuneMsg('Optimizing…');
   const plate = await plateFromSliders();
   const [lo, hi] = st.band || [null, null];
@@ -938,6 +997,7 @@ $('tune-opt').addEventListener('click', async () => {
   const tbr = ['t', 'E', 'rho'].filter(k => st.free.has(k));
   if (tbr.length > 1) msg += '\nThickness, E and density only matter together, so their split is arbitrary.';
   if (r.at_limit.length) msg += `\nAt the slider limit: ${r.at_limit.join(', ')} (the best value may lie beyond it).`;
+  if (r.ignored && r.ignored.length) msg += `\nNot varied (no effect for this boundary): ${r.ignored.join(', ')}.`;
   tuneMsg(msg);
 });
 function tuneMsg(msg, err) { const el = $('tune-msg'); el.textContent = msg; el.className = 'tune-msg' + (err ? ' err' : ''); }

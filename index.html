@@ -113,8 +113,14 @@
         <label class="inline"><input type="checkbox" id="theory-on" checked> show lines</label>
       </div>
       <div class="tune-body">
-        <p class="hint">Thin cantilever plate, clamped along one edge (the clamp can be an elastic,
-          rotational spring). Tick <b>vary</b> for the settings Optimize may change.</p>
+        <div class="bc-row"><span class="tb-lbl">Boundary</span>
+          <select id="bc-select" class="tb-inp"></select></div>
+        <div class="bc-row" id="se-row"><span class="tb-lbl">Supported edges</span>
+          <select id="se-select" class="tb-inp"></select></div>
+        <p class="hint" id="bc-hint">Thin plate. Cantilever: clamped along one edge (the clamp can be an elastic,
+          rotational spring). Free: all four edges free, as when the plate is hung or rests on soft foam.
+          For a plate hung on rubber bands, <b>edge support stiffness</b> adds springs along the two supported
+          edges (left end = none, perfectly free). Tick <b>vary</b> for the settings Optimize may change.</p>
         <div id="sliders"></div>
         <div class="band-row">
           <span class="tb-lbl">Band (Hz)</span>
@@ -129,6 +135,7 @@
           <button class="tb-btn" id="tune-reset">Reset</button>
           <button class="tb-btn" id="tune-copy" title="Copy the matching desktop command-line options">Copy settings</button>
         </div>
+        <div id="support-info" class="hint"></div>
         <div id="tune-msg" class="tune-msg"></div>
         <div id="tune-score" class="tune-score"></div>
         <table class="pairs"><thead><tr><th>Peak (Hz)</th><th>#</th><th>Analytical (Hz)</th><th>Diff</th></tr></thead>

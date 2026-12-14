@@ -44,7 +44,18 @@ def _mode_info(m):
 def _set_theory(pl):
     ds = S.ds
     ds["plate"] = pl
-    ds["theory"] = mc.plate_theory(pl, S.fmax) if pl is not None else None
+    if pl is None:
+        ds["theory"], ds["support"] = None, None
+    else:
+        ds["theory"], ds["support"] = mc.plate_theory(pl, S.fmax, support_modes=True)
+
+
+def _labelled(theory, support):
+    """Analytical frequencies with their labels: bending modes '#1', '#2', ...,
+    support modes (free plate on springs) 'S1', 'S2', ..."""
+    out = [("#%d" % (i + 1), float(v)) for i, v in enumerate(theory or [])]
+    out += [("S%d" % (i + 1), float(v)) for i, v in enumerate(support or [])]
+    return out
 
 
 def _plate(js):
@@ -80,7 +91,8 @@ def load(folder, fmin, fmax, refine, flip, plate_js, pad_s=0):
         has_xy=ds["xy"] is not None, fmin=S.fmin, fmax=S.fmax,
         coherence_mean=float(np.mean(ds["coh"][:, VIEW])), raw=raw_summary,
         pad_s=ds.get("pad_s"), added_s=ds.get("added_s"), record_s=ds.get("record_s"),
-        theory=_r(ds["theory"], 2) if ds["theory"] is not None else None))
+        theory=_r(ds["theory"], 2) if ds["theory"] is not None else None,
+        support=_r(ds["support"], 2) if ds.get("support") is not None else []))
 
 
 def specs():
@@ -88,12 +100,15 @@ def specs():
     names = {"t": "Thickness (mm)", "L": "Length L (mm)", "W": "Width W (mm)",
              "c": "Clamp depth (mm)", "E": "Young's modulus E (GPa)",
              "rho": "Density (kg/m³)", "nu": "Poisson's ratio",
-             "k": "Clamp stiffness log₁₀ k (N·m/rad/m)"}
+             "k": "Clamp stiffness log₁₀ k (N·m/rad/m)",
+             "ks": "Edge support stiffness log₁₀ (N/m per m of edge)"}
     out = []
     for key, _lab, lo, hi, to_s, _ in mc.PLATE_SPECS:
         out.append(dict(key=key, label=names[key], lo=lo, hi=hi,
                         value=to_s(mc.DEFAULT_PLATE[key])))
-    return json.dumps(out)
+    return json.dumps(dict(sliders=out, boundaries=mc.BOUNDARIES, ignored=mc.IGNORED_KEYS,
+                           support_edges=mc.SUPPORT_EDGES, default_bc=mc.DEFAULT_PLATE["bc"],
+                           default_se=mc.DEFAULT_PLATE["se"]))
 
 
 def residual_shown(step, sel):
@@ -154,6 +169,8 @@ def top(step=None, smooth=True, measured=False, point=-1):
                                after=_db((S.R[:, zz] - mc.contribution(p, S.w[zz]))[rows]))
     th = S.ds.get("theory")
     out["theory"] = _r(th, 2) if th is not None else None
+    sup = S.ds.get("support")
+    out["support"] = _r(sup, 2) if sup is not None and th is not None else []
     return json.dumps(out)
 
 
@@ -283,13 +300,13 @@ def fit_view(which, n=None, point=-1):
     ff = mc.fine_grid(fz[0], fz[-1], ds["df"], [m], over=10)
     c = mc.contribution(m, S.w[zz])
     th_list = ds.get("theory")
+    lab_list = _labelled(list(th_list), list(ds.get("support") if ds.get("support") is not None else [])) \
+        if th_list is not None else []
     zoom = dict(f=_r(fz, 4), measured=_db(ds["H"][:, zz]), before=_db(R_zz),
                 after=_db(R_zz - c), smooth_f=_r(ff, 4), smooth=_r(mc.model_db([m], ff), 2),
                 fr=m["fr"], fr_db=float(mc.model_db([m], [m["fr"]])[0]),
                 band=[float(f[m["idx"][0]]), float(f[m["idx"][-1]])],
-                theory=[[i + 1, float(v)] for i, v in enumerate(th_list)
-                        if th_list is not None and fz[0] <= v <= fz[-1]]
-                if th_list is not None else [])
+                theory=[[lab, v] for lab, v in lab_list if fz[0] <= v <= fz[-1]])
 
     # mode shape
     s = mc.real_shape(m["A"])
@@ -321,9 +338,10 @@ def theory(plate_js, fast=True):
     """Analytical frequencies for these plate settings. fast: a lighter solve
     for live slider feedback (accurate to <0.01% for the first ~30 modes)."""
     pl = _plate(plate_js)
-    th = (mc.plate_theory(pl, S.fmax, n_terms=16, n_max=80) if fast
-          else mc.plate_theory(pl, S.fmax))
-    return json.dumps(dict(theory=_r(th, 2), label=mc.plate_label(pl), cli=mc.plate_cli(pl)))
+    th, sup = (mc.plate_theory(pl, S.fmax, n_terms=16, n_max=80, support_modes=True) if fast
+               else mc.plate_theory(pl, S.fmax, support_modes=True))
+    return json.dumps(dict(theory=_r(th, 2), support=_r(sup, 2), label=mc.plate_label(pl),
+                           cli=mc.plate_cli(pl)))
 
 
 def theory_from_sliders(values_js, fast=True):
@@ -331,7 +349,8 @@ def theory_from_sliders(values_js, fast=True):
     pl = json.loads(sliders_to_plate(values_js))
     out = dict(plate=pl, label=mc.plate_label(pl), cli=mc.plate_cli(pl))
     if S is not None:
-        out["theory"] = json.loads(theory(json.dumps(pl), fast))["theory"]
+        t = json.loads(theory(json.dumps(pl), fast))
+        out["theory"], out["support"] = t["theory"], t["support"]
     return json.dumps(out)
 
 
@@ -340,16 +359,19 @@ def set_theory(plate_js):
     pl = _plate(plate_js) if plate_js is not None else None
     _set_theory(pl)
     th = S.ds["theory"]
+    sup = S.ds["support"]
     return json.dumps(dict(theory=_r(th, 2) if th is not None else None,
+                           support=_r(sup, 2) if sup is not None else [],
                            label=mc.plate_label(pl) if pl else None,
                            cli=mc.plate_cli(pl) if pl else None))
 
 
-def match(theory_list, lo=None, hi=None):
-    pairs = mc.match_modes(_peaks(lo, hi), _js(theory_list))
+def match(theory_list, lo=None, hi=None, support_list=None):
+    lab = _labelled(_js(theory_list), _js(support_list) or [])
+    pairs = mc.match_modes(_peaks(lo, hi), [v for _, v in lab])
     errs = np.array([q[3] for q in pairs])
     return json.dumps(dict(
-        pairs=[dict(peak=q[0], idx=q[1] + 1, analytical=q[2], diff=q[3]) for q in pairs],
+        pairs=[dict(peak=q[0], idx=lab[q[1]][0], analytical=q[2], diff=q[3]) for q in pairs],
         n_peaks=len(_peaks(lo, hi)), n_all=len(S.modes),
         mean=float(errs.mean()) if len(errs) else None,
         rms=float(np.sqrt(np.mean(errs**2))) if len(errs) else None))
@@ -361,19 +383,26 @@ def optimize(plate_js, free, lo=None, hi=None):
     meas = _peaks(lo, hi)
     if len(meas) < 2:
         return json.dumps(dict(ok=False, msg="Accept at least two modes in the band first"))
+    ignored = [k for k in free if k in mc.IGNORED_KEYS[pl.get("bc", "cantilever")]]
+    free = [k for k in free if k not in ignored]
     if not free:
-        return json.dumps(dict(ok=False, msg="Tick at least one parameter to vary"))
+        return json.dumps(dict(ok=False, msg="Tick at least one parameter to vary"
+                               + (" (the ticked ones do not apply to this boundary)" if ignored else "")))
     q, before, after = mc.optimize_plate(pl, meas, mc.PLATE_SPECS, list(free), S.fmax)
     spec = {sp[0]: sp for sp in mc.PLATE_SPECS}
     at_limit = [k for k in free
                 if np.isclose(spec[k][4](q[k]), spec[k][2]) or np.isclose(spec[k][4](q[k]), spec[k][3])]
     return json.dumps(dict(ok=True, plate=q, before=before, after=after, at_limit=at_limit,
+                           ignored=ignored,
                            n_peaks=len(meas), cli=mc.plate_cli(q)))
 
 
 def plate_to_sliders(plate_js):
     pl = _plate(plate_js)
-    return json.dumps({sp[0]: sp[4](pl[sp[0]]) for sp in mc.PLATE_SPECS})
+    out = {sp[0]: sp[4](pl[sp[0]]) for sp in mc.PLATE_SPECS}
+    out["bc"] = pl.get("bc", "cantilever")
+    out["se"] = pl.get("se", "opposite")
+    return json.dumps(out)
 
 
 def sliders_to_plate(values_js):
@@ -382,6 +411,10 @@ def sliders_to_plate(values_js):
     for sp in mc.PLATE_SPECS:
         if sp[0] in vals:
             pl[sp[0]] = sp[5](float(vals[sp[0]]))
+    if vals.get("bc") in mc.BOUNDARIES:
+        pl["bc"] = vals["bc"]
+    if vals.get("se") in mc.SUPPORT_EDGES:
+        pl["se"] = vals["se"]
     return json.dumps(pl)
 
 
